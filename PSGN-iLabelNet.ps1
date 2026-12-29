@@ -25,8 +25,10 @@ try {
 }
 
 $script:barcodes=[System.Collections.ArrayList]::new()
+$script:logFailed=$false
 function LogJob([string]$id,[string]$hostName,[string]$event,[string]$detail){
- [pscustomobject]@{Timestamp=(Get-Date).ToString('o');JobId=$id;Printer=$hostName;Event=$event;Detail=$detail}|Export-Csv -LiteralPath $jobsLog -NoTypeInformation -Append -Encoding UTF8
+ # Logging must never mask or abort a submission result (e.g. jobs.csv locked by Excel).
+ try{[pscustomobject]@{Timestamp=(Get-Date).ToString('o');JobId=$id;Printer=$hostName;Event=$event;Detail=$detail}|Export-Csv -LiteralPath $jobsLog -NoTypeInformation -Append -Encoding UTF8}catch{$script:logFailed=$true}
 }
 function SafeZpl([string]$value){return ($value -replace '[\^~]',' ' -replace '[^\x20-\x7e]','?')}
 function BarcodeZpl([string]$type,[string]$data,[int]$x,[int]$y,[int]$height){
@@ -40,7 +42,8 @@ function BarcodeZpl([string]$type,[string]$data,[int]$x,[int]$y,[int]$height){
  'Codabar' {"^BKN,$height,Y,N"}
  'QR' {"^BQN,2,4"}
  'DataMatrix' {"^BXN,5,200"}
- 'PDF417' {"^B7N,5,5,5,5,N"}
+ # Security level 2 with blank columns/rows lets the printer size the symbol to the data; row height derived from object height.
+ 'PDF417' {"^B7N,$([math]::Max(2,[int]($height/10))),2,,,N"}
  default {throw 'Unsupported barcode'}
  }
  if($type -eq 'QR'){$data='LA,'+$data}
@@ -99,7 +102,7 @@ UiLabel $gMedia 'DPI' 360 35 40|Out-Null;$dpi=[System.Windows.Forms.ComboBox]::n
 $size=[System.Windows.Forms.ComboBox]::new();$size.DropDownStyle='DropDownList';$size.SetBounds(500,33,200,26);$gMedia.Controls.Add($size)
 $sizes=[ordered]@{'25 x 15'=@(25,15);'30 x 20'=@(30,20);'40 x 30'=@(40,30);'50 x 30'=@(50,30);'50 x 50'=@(50,50);'60 x 40'=@(60,40);'60 x 60'=@(60,60);'60 x 90'=@(60,90);'75 x 50'=@(75,50);'100 x 50'=@(100,50);'100 x 75'=@(100,75);'100 x 100'=@(100,100);'102 x 152'=@(102,152);'A6 105 x 148'=@(105,148)}
 foreach($key in $sizes.Keys){[void]$size.Items.Add($key)}
-$size.Add_SelectedIndexChanged({$pair=$sizes[[string]$size.SelectedItem];if($pair){$w.Text=[string]$pair[0];$h.Text=[string]$pair[1]}});$size.SelectedItem='60 x 90'
+$size.Add_SelectedIndexChanged({try{$pair=$sizes[[string]$size.SelectedItem];if($pair){$w.Text=[string]$pair[0];$h.Text=[string]$pair[1]}}catch{$status.Text='Size: '+$_.Exception.Message}});$size.SelectedItem='60 x 90'
 $gText=UiGroup $design 'Text (10 lines)' 12 112 930 210
 $text=UiBox $gText 15 28 890;$text.Multiline=$true;$text.ScrollBars='Vertical';$text.AcceptsReturn=$true;$text.SetBounds(15,28,890,165);$text.Text='SAMPLE LABEL'
 $gImage=UiGroup $design 'Image / scaling (printer dots)' 12 332 930 128
@@ -111,10 +114,10 @@ $gBar=UiGroup $design 'Barcode objects' 12 470 930 232
 UiLabel $gBar 'Count (default 0)' 15 30 130|Out-Null;$count=[System.Windows.Forms.NumericUpDown]::new();$count.Minimum=0;$count.Maximum=20;$count.SetBounds(150,28,75,26);$gBar.Controls.Add($count)
 UiLabel $gBar 'QR value' 250 30 75|Out-Null;$qr=UiBox $gBar 325 28 555
 $barTabs=[System.Windows.Forms.TabControl]::new();$barTabs.SetBounds(15,65,890,148);$gBar.Controls.Add($barTabs)
-$count.Add_ValueChanged({
+$count.Add_ValueChanged({try{
  while($script:barcodes.Count -lt [int]$count.Value){$i=$script:barcodes.Count+1;$tab=[System.Windows.Forms.TabPage]::new();$tab.Text='Object '+$i;$type=[System.Windows.Forms.ComboBox]::new();$type.DropDownStyle='DropDownList';$type.SetBounds(10,20,170,25);[void]$type.Items.AddRange([object[]]@('Code128','Code39','EAN13','UPCA','Interleaved2of5','Codabar','QR','DataMatrix','PDF417'));$type.SelectedIndex=0;$tab.Controls.Add($type);$data=UiBox $tab 195 20 370;$controls=@();$k=0;foreach($v in @(20,160,80)){ $n=[System.Windows.Forms.NumericUpDown]::new();$n.Maximum=5000;$n.Minimum=0;$n.Value=$v;$n.SetBounds((15+$k*120),75,100,25);$tab.Controls.Add($n);$controls+=,$n;$k++ };UiLabel $tab 'X dots                  Y dots                  Height dots' 15 108 420|Out-Null;[void]$barTabs.TabPages.Add($tab);[void]$script:barcodes.Add([pscustomobject]@{Type=$type;Data=$data;X=$controls[0];Y=$controls[1];Height=$controls[2]})}
  while($script:barcodes.Count -gt [int]$count.Value){$last=$script:barcodes.Count-1;$barTabs.TabPages.RemoveAt($last);$script:barcodes.RemoveAt($last)}
-})
+}catch{$status.Text='Barcode objects: '+$_.Exception.Message}})
 
 # Printer names and DNS: user-triggered reverse lookup, editable profile names.
 $gNames=UiGroup $printerPage 'Device naming and reverse DNS (select a printer checkbox)' 12 475 930 135
@@ -169,7 +172,8 @@ UiLabel $gProperties 'Name' 15 33 50|Out-Null;$objName=UiBox $gProperties 70 30 
 UiLabel $gProperties 'Text / data / image path' 245 33 180|Out-Null;$objText=UiBox $gProperties 425 30 460
 $propNums=@();$i=0;foreach($caption in @('X','Y','Width','Height')){UiLabel $gProperties $caption (15+$i*150) 78 55|Out-Null;$n=[System.Windows.Forms.NumericUpDown]::new();$n.Minimum=0;$n.Maximum=5000;$n.SetBounds((65+$i*150),75,70,26);$gProperties.Controls.Add($n);$propNums+=,$n;$i++}
 $propType=[System.Windows.Forms.ComboBox]::new();$propType.DropDownStyle='DropDownList';$propType.SetBounds(680,75,200,26);[void]$propType.Items.AddRange([object[]]@('Code128','Code39','EAN13','UPCA','Interleaved2of5','Codabar','QR','DataMatrix','PDF417'));$propType.SelectedIndex=0;$gProperties.Controls.Add($propType)
-$script:scene.Add_AfterSelect({$o=$script:scene.SelectedNode.Tag;$objName.Text=$o.Name;$objText.Text=if($o.Kind -eq 'Image'){$o.Image}else{$o.Text};$propNums[0].Value=[decimal]$o.X;$propNums[1].Value=[decimal]$o.Y;$propNums[2].Value=[decimal]$o.Width;$propNums[3].Value=[decimal]$o.Height;$propType.SelectedItem=$o.Symbology})
+function ClampNum($control,$value){return [decimal][math]::Max([decimal]$control.Minimum,[math]::Min([decimal]$control.Maximum,[decimal]$value))}
+$script:scene.Add_AfterSelect({try{$o=$script:scene.SelectedNode.Tag;$objName.Text=$o.Name;$objText.Text=if($o.Kind -eq 'Image'){$o.Image}else{$o.Text};$propNums[0].Value=ClampNum $propNums[0] $o.X;$propNums[1].Value=ClampNum $propNums[1] $o.Y;$propNums[2].Value=ClampNum $propNums[2] $o.Width;$propNums[3].Value=ClampNum $propNums[3] $o.Height;$propType.SelectedItem=$o.Symbology}catch{$status.Text='Select object: '+$_.Exception.Message}})
 $applyProp=UiButton $design 'Apply selected object properties' 20 1340 275
 $applyProp.Add_Click({try{$n=$script:scene.SelectedNode;if(!$n){throw 'Select an object'};$o=$n.Tag;$o.Name=$objName.Text;$o.X=[int]$propNums[0].Value;$o.Y=[int]$propNums[1].Value;$o.Width=[int]$propNums[2].Value;$o.Height=[int]$propNums[3].Value;$o.Symbology=$propType.Text;if($o.Kind -eq 'Image'){$o.Image=$objText.Text}else{$o.Text=$objText.Text};$n.Text=$o.Name;ProofScene;$status.Text='Object changes applied and canvas refreshed'}catch{$status.Text=$_.Exception.Message}})
 function SceneNodes($nodes){
@@ -254,7 +258,7 @@ $status=[System.Windows.Forms.TextBox]::new();$status.Multiline=$true;$status.Re
 $footer=[System.Windows.Forms.Label]::new();$footer.Dock='Bottom';$footer.Height=26;$footer.BorderStyle='FixedSingle';$footer.Text='Ready';$form.Controls.Add($footer);$footer.BringToFront();$status.Add_TextChanged({$footer.Text=$status.Text.Split([char]10)[0]})
 function CurrentJob{
  $items=@();foreach($o in $script:barcodes){$items+=,@{Type=$o.Type.Text;Value=$o.Data.Text;X=[int]$o.X.Value;Y=[int]$o.Y.Value;Height=[int]$o.Height.Value}}
- return @{Width=[int]$w.Text;Height=[int]$h.Text;DPI=[int]$dpi.Text;Text=$text.Text;Image=$image.Text;ImageX=[int]$imgNums[0].Value;ImageY=[int]$imgNums[1].Value;ImageWidth=[int]$imgNums[2].Value;ImageHeight=[int]$imgNums[3].Value;ImageFit=$fit.Text;QRValue=$qr.Text;BarcodeObjects=$items;Copies=[int]$copies.Value;Printers=@($script:checks|Where-Object Checked|ForEach-Object {$_.Tag.Host});Scene=@(SceneNodes $script:scene.Nodes);LabelStyle=[string]$styleChoice.SelectedItem;WarrantyExpiry=$(if($script:warrantyDateKnown){$script:warrantyDate.ToString('yyyy-MM-dd')}else{''})}
+ return @{Width=[int]$w.Text;Height=[int]$h.Text;DPI=[int]$dpi.Text;Text=$text.Text;Image=$image.Text;ImageX=[int]$imgNums[0].Value;ImageY=[int]$imgNums[1].Value;ImageWidth=[int]$imgNums[2].Value;ImageHeight=[int]$imgNums[3].Value;ImageFit=$fit.Text;QRValue=$qr.Text;BarcodeObjects=$items;Copies=[int]$copies.Value;Printers=@($script:checks|Where-Object Checked|ForEach-Object {$_.Tag.Host});Scene=@(SceneNodes $script:scene.Nodes);LabelStyle=[string]$script:appliedStyle;WarrantyExpiry=$(if($script:warrantyDateKnown){$script:warrantyDate.ToString('yyyy-MM-dd')}else{''})}
 }
 function BuildZpl($job){
  $dotsW=[int]($job.Width*$job.DPI/25.4);$dotsH=[int]($job.Height*$job.DPI/25.4)
@@ -273,9 +277,12 @@ function BuildZpl($job){
  }
  if(@($job.Scene).Count -gt 0){foreach($o in @(FlattenScene $job.Scene)){if($o.Kind -eq 'Text'){$z+="^FO$($o.X),$($o.Y)^A0N,25,22^FD$(SafeZpl $o.Text)^FS"}elseif($o.Kind -eq 'Barcode'){$z+=BarcodeZpl $o.Symbology $o.Text ([int]$o.X) ([int]$o.Y) ([int]$o.Height)}elseif($o.Kind -eq 'Image' -and $o.Image){$im=NewScaledImage $o.Image ([int]$o.Width) ([int]$o.Height) 'Contain';try{$z+=ImageGfa $im ([int]$o.X) ([int]$o.Y)}finally{$im.Dispose()}}};return $z+'^XZ'}
  $y=if($job.LabelStyle -eq 'SYSTEM DATA'){105}else{20};foreach($line in ([string]$job.Text -split "`r?`n")){if($job.LabelStyle -eq 'SYSTEM DATA' -and $line -match '^DateOfPrint:'){$line='DateOfPrint: '+(Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz')};if($line){$z+="^FO20,$y^A0N,25,22^FD$(SafeZpl $line)^FS"};$y+=30}
- foreach($obj in $job.BarcodeObjects){$z+=BarcodeZpl $obj.Type $obj.Value ([int]$obj.X) ([int]$obj.Y) ([int]$obj.Height)}
- if($job.QRValue){$z+=BarcodeZpl 'QR' $job.QRValue 20 270 80}
- if($job.Image){$bmp=NewScaledImage $job.Image ([int]$job.ImageWidth) ([int]$job.ImageHeight) $job.ImageFit;try{$z+=ImageGfa $bmp ([int]$job.ImageX) ([int]$job.ImageY)}finally{$bmp.Dispose()}}
+ # Only emit fields whose sections are visible in the applied style.
+ if($job.LabelStyle -eq 'TEXT and BARCODES'){
+  foreach($obj in $job.BarcodeObjects){$z+=BarcodeZpl $obj.Type $obj.Value ([int]$obj.X) ([int]$obj.Y) ([int]$obj.Height)}
+  if($job.QRValue){$z+=BarcodeZpl 'QR' $job.QRValue 20 270 80}
+ }
+ if($job.LabelStyle -eq 'Text and images' -and $job.Image){$bmp=NewScaledImage $job.Image ([int]$job.ImageWidth) ([int]$job.ImageHeight) $job.ImageFit;try{$z+=ImageGfa $bmp ([int]$job.ImageX) ([int]$job.ImageY)}finally{$bmp.Dispose()}}
  return $z+'^XZ'
 }
 
@@ -297,9 +304,12 @@ function PreviewSystemLabel($job){
 
 $previewButton.Add_Click({try{$job=CurrentJob;if($job.LabelStyle -eq 'SYSTEM DATA'){PreviewSystemLabel $job;return};if(!$job.Image){throw 'Select an image to preview the exact ZPL raster scaling'};$bmp=NewScaledImage $job.Image $job.ImageWidth $job.ImageHeight $job.ImageFit;try{$out=Join-Path $root 'raster-preview.png';$bmp.Save($out,[System.Drawing.Imaging.ImageFormat]::Png);if($picture.Image){$picture.Image.Dispose()};$loaded=[System.Drawing.Image]::FromFile($out);try{$picture.Image=[System.Drawing.Bitmap]::new($loaded)}finally{$loaded.Dispose()};$status.Text='Raster preview matches ZPL bitmap scaling (Contain/Crop/Stretch).'}finally{$bmp.Dispose()}}catch{$status.Text='Preview error: '+$_.Exception.Message}})
 $exportZpl.Add_Click({try{$fd=[System.Windows.Forms.SaveFileDialog]::new();$fd.Filter='ZPL|*.zpl';if($fd.ShowDialog() -eq 'OK'){BuildZpl (CurrentJob)|Set-Content -LiteralPath $fd.FileName -Encoding ASCII;$status.Text='ZPL master saved'}}catch{$status.Text='Export error: '+$_.Exception.Message}})
-$save.Add_Click({$fd=[System.Windows.Forms.SaveFileDialog]::new();$fd.Filter='Job JSON|*.json';if($fd.ShowDialog() -eq 'OK'){CurrentJob|ConvertTo-Json -Depth 8|Set-Content -LiteralPath $fd.FileName -Encoding UTF8}})
-$load.Add_Click({try{$fd=[System.Windows.Forms.OpenFileDialog]::new();$fd.Filter='Job JSON|*.json';if($fd.ShowDialog() -eq 'OK'){$j=Get-Content -LiteralPath $fd.FileName -Raw|ConvertFrom-Json;if($j.WarrantyExpiry){$script:warrantyDateKnown=$true;$script:warrantyDate=[datetime]::ParseExact([string]$j.WarrantyExpiry,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)}else{$script:warrantyDateKnown=$false};$script:scene.Nodes.Clear();if($j.Scene){RestoreNodes $j.Scene $script:scene.Nodes};if($j.LabelStyle -and $styleChoice.Items.Contains([string]$j.LabelStyle)){$styleChoice.SelectedItem=[string]$j.LabelStyle;SetDesignerStyle ([string]$j.LabelStyle)};$w.Text=[string]$j.Width;$h.Text=[string]$j.Height;$dpi.SelectedItem=[string]$j.DPI;$text.Text=$j.Text;$image.Text=$j.Image;$fit.SelectedItem=[string]$j.ImageFit;foreach($i in 0..3){$key=@('ImageX','ImageY','ImageWidth','ImageHeight')[$i];$imgNums[$i].Value=[decimal][math]::Max($(if($i -ge 2){1}else{0}),[math]::Min(5000,[int]$j.$key))};$qr.Text=$j.QRValue;$copies.Value=[decimal][math]::Max(1,[math]::Min(10000,[int]$j.Copies));$count.Value=[decimal](@($j.BarcodeObjects|Where-Object {$null -ne $_}).Count);for($i=0;$i -lt $script:barcodes.Count;$i++){$o=$script:barcodes[$i];$b=$j.BarcodeObjects[$i];$o.Type.SelectedItem=$b.Type;$o.Data.Text=$b.Value;$o.X.Value=[decimal]$b.X;$o.Y.Value=[decimal]$b.Y;$o.Height.Value=[decimal]$b.Height};foreach($cb in $script:checks){$cb.Checked=@($j.Printers) -contains $cb.Tag.Host}}}catch{$status.Text='Load error: '+$_.Exception.Message}})
-$print.Add_Click({try{$job=CurrentJob;$targets=@($script:checks|Where-Object Checked);if(!$targets.Count){throw 'Select printers'};$z=BuildZpl $job;$id=[guid]::NewGuid().ToString('N');if([System.Windows.Forms.MessageBox]::Show(('Send '+$job.Copies+' copies to '+$targets.Count+' printers?'),'Confirm print','YesNo') -ne 'Yes'){return};foreach($cb in $targets){$p=$cb.Tag;if([int]$p.Port -lt 1){throw 'USB queue not configured'};for($i=0;$i -lt $job.Copies;$i++){SendZpl $p.Host ([int]$p.Port) $z};LogJob $id $p.Host 'TCP submitted' ('Copies='+$job.Copies+'; PhysicalStatus=Unknown')};$status.Text='Job '+$id+' submitted; verify physical output'}catch{$status.Text='Print error: '+$_.Exception.Message;LogJob 'unknown' '' 'Error' $status.Text}})
+$save.Add_Click({try{$fd=[System.Windows.Forms.SaveFileDialog]::new();$fd.Filter='Job JSON|*.json';if($fd.ShowDialog() -eq 'OK'){CurrentJob|ConvertTo-Json -Depth 100|Set-Content -LiteralPath $fd.FileName -Encoding UTF8;$status.Text='Job saved: '+$fd.FileName}}catch{$status.Text='Save error: '+$_.Exception.Message}})
+$load.Add_Click({try{$fd=[System.Windows.Forms.OpenFileDialog]::new();$fd.Filter='Job JSON|*.json';if($fd.ShowDialog() -eq 'OK'){$j=Get-Content -LiteralPath $fd.FileName -Raw|ConvertFrom-Json;if($j.WarrantyExpiry){$script:warrantyDateKnown=$true;$script:warrantyDate=[datetime]::ParseExact([string]$j.WarrantyExpiry,'yyyy-MM-dd',[Globalization.CultureInfo]::InvariantCulture)}else{$script:warrantyDateKnown=$false};ShowWarrantyState;$script:scene.Nodes.Clear();if($j.Scene){RestoreNodes $j.Scene $script:scene.Nodes};if($j.LabelStyle -and $styleChoice.Items.Contains([string]$j.LabelStyle)){$styleChoice.SelectedItem=[string]$j.LabelStyle;SetDesignerStyle ([string]$j.LabelStyle)};$w.Text=[string]$j.Width;$h.Text=[string]$j.Height;$dpi.SelectedItem=[string]$j.DPI;$text.Text=$j.Text;$image.Text=$j.Image;$fit.SelectedItem=[string]$j.ImageFit;foreach($i in 0..3){$key=@('ImageX','ImageY','ImageWidth','ImageHeight')[$i];$imgNums[$i].Value=[decimal][math]::Max($(if($i -ge 2){1}else{0}),[math]::Min(5000,[int]$j.$key))};$qr.Text=$j.QRValue;$copies.Value=[decimal][math]::Max(1,[math]::Min(10000,[int]$j.Copies));$count.Value=[decimal](@($j.BarcodeObjects|Where-Object {$null -ne $_}).Count);for($i=0;$i -lt $script:barcodes.Count;$i++){$o=$script:barcodes[$i];$b=$j.BarcodeObjects[$i];$o.Type.SelectedItem=$b.Type;$o.Data.Text=$b.Value;$o.X.Value=[decimal]$b.X;$o.Y.Value=[decimal]$b.Y;$o.Height.Value=[decimal]$b.Height};foreach($cb in $script:checks){$cb.Checked=@($j.Printers) -contains $cb.Tag.Host}}}catch{$status.Text='Load error: '+$_.Exception.Message}})
+$print.Add_Click({$id=[guid]::NewGuid().ToString('N');$sent=@();$script:logFailed=$false;try{$job=CurrentJob;$targets=@($script:checks|Where-Object Checked);if(!$targets.Count){throw 'Select printers'}
+ # Validate every target before anything is sent, so a bad target cannot cause a partial submission.
+ $usb=@($targets|Where-Object {[int]$_.Tag.Port -lt 1});if($usb.Count){throw ('USB queue not configured: '+(@($usb|ForEach-Object {$_.Tag.Name}) -join ', ')+'. Untick it before printing.')}
+ $z=BuildZpl $job;if([System.Windows.Forms.MessageBox]::Show(('Send '+$job.Copies+' copies to '+$targets.Count+' printers?'),'Confirm print','YesNo') -ne 'Yes'){return};foreach($cb in $targets){$p=$cb.Tag;for($i=0;$i -lt $job.Copies;$i++){SendZpl $p.Host ([int]$p.Port) $z};$sent+=$p.Host;LogJob $id $p.Host 'TCP submitted' ('Copies='+$job.Copies+'; PhysicalStatus=Unknown')};$status.Text='Job '+$id+' submitted; verify physical output'+$(if($script:logFailed){' (WARNING: jobs.csv could not be written)'}else{''})}catch{$status.Text='Print error: '+$_.Exception.Message+$(if($sent.Count){' | Already submitted to: '+($sent -join ', ')+' - do not reprint those'}else{''});LogJob $id '' 'Error' $status.Text}})
 
 function GetLocalSystemId{
  $info=[ordered]@{}
@@ -339,7 +349,10 @@ function HarvestFile([string]$path){
   $tesseract=Get-Command tesseract.exe -ErrorAction SilentlyContinue
   if(!$tesseract){$output.Add('OCR unavailable: install Tesseract OCR and add it to PATH.');return ($output -join [Environment]::NewLine)}
   if($ext -eq '.pdf'){$output.Add('PDF OCR requires conversion to an image first.')}else{
-   $ocr=& $tesseract.Source $path stdout 2>$null;$output.Add(($ocr -join [Environment]::NewLine))
+   # PS 5.1 + EAP Stop turns redirected native stderr (Tesseract progress lines) into a terminating error.
+   $ErrorActionPreference='Continue';$ocr=& $tesseract.Source $path stdout 2>$null;$code=$LASTEXITCODE;$ErrorActionPreference='Stop'
+   if($code -ne 0){throw ('Tesseract exited with code '+$code)}
+   $output.Add(($ocr -join [Environment]::NewLine))
   }
  }
  return ($output -join [Environment]::NewLine)
@@ -356,7 +369,7 @@ $systemText=[System.Windows.Forms.TextBox]::new();$systemText.Multiline=$true;$s
 $collect=UiButton $gSystem 'Collect this PC' 15 24 170
 $apply=UiButton $gSystem 'Use as label text' 205 24 175
 $collect.Add_Click({try{$data=GetLocalSystemId;$systemText.Text=(($data.GetEnumerator()|ForEach-Object {$_.Key+': '+$_.Value}) -join [Environment]::NewLine);$status.Text='Local system ID collected. Review before saving or printing.'}catch{$status.Text='Collection error: '+$_.Exception.Message}})
-$apply.Add_Click({$text.Text=$systemText.Text;$tabs.SelectedTab=$design;$status.Text='System ID copied to label text. Check dimensions before printing.'})
+$apply.Add_Click({try{$text.Text=$systemText.Text;$tabs.SelectedTab=$design;$status.Text='System ID copied to label text. Check dimensions before printing.'}catch{$status.Text='Use as label text: '+$_.Exception.Message}})
 
 
 # Simple first-step style selector. Existing controls remain grouped and are shown only when relevant.
@@ -368,7 +381,9 @@ $styleChoice=[System.Windows.Forms.ComboBox]::new();$styleChoice.DropDownStyle='
 $styleChoice.SelectedIndex=1;$gStyle.Controls.Add($styleChoice)
 $startStyle=UiButton $gStyle 'Start selected style' 465 33 190
 $styleSummary=UiLabel $gStyle 'Choose a style, then Start. Rich Layout uses the object tree.' 665 37 250
+$script:appliedStyle='TEXT ONLY'
 function SetDesignerStyle([string]$choice){
+ $script:appliedStyle=$choice
  $rich=$choice -eq 'Rich Layout Designer'
  $gText.Visible=($choice -in @('SYSTEM DATA','TEXT ONLY','TEXT and BARCODES','Text and images'))
  $gImage.Visible=$choice -eq 'Text and images'
@@ -397,12 +412,18 @@ $lookup.Add_Click({try{
  Start-Process 'https://www.dell.com/support/home/en-au/products/warranty'
  $status.Text=('Dell warranty portal opened for service tag '+$tag+'. Enter tag on Dell site, then record verified expiry date here.')
 }catch{$status.Text='Warranty lookup: '+$_.Exception.Message}})
-$verifyExpiry.Add_Click({
- $script:warrantyDate=$expiryPicker.Value.Date;$script:warrantyDateKnown=$true
+# Shared by Use verified date and Load JSON so the panel always matches what will print.
+function ShowWarrantyState{
+ if(!$script:warrantyDateKnown){$warrantyState.Text='Warranty: UNKNOWN until expiry is verified';$warrantyState.ForeColor=[System.Drawing.SystemColors]::ControlText;return}
+ $expiryPicker.Value=$script:warrantyDate
  $warrantyState.Text=if($script:warrantyDate -lt (Get-Date).Date){'EXPIRED - warranty ended '+$script:warrantyDate.ToString('yyyy-MM-dd')}else{'Warranty expiry: '+$script:warrantyDate.ToString('yyyy-MM-dd')}
  $warrantyState.ForeColor=if($script:warrantyDate -lt (Get-Date).Date){[System.Drawing.Color]::Firebrick}else{[System.Drawing.Color]::ForestGreen}
  $warrantyState.Font=[System.Drawing.Font]::new('Segoe UI',10,[System.Drawing.FontStyle]::Bold)
-})
+}
+$verifyExpiry.Add_Click({try{
+ $script:warrantyDate=$expiryPicker.Value.Date;$script:warrantyDateKnown=$true
+ ShowWarrantyState
+}catch{$status.Text='Warranty date: '+$_.Exception.Message}})
 
 $startStyle.Add_Click({
  try{
