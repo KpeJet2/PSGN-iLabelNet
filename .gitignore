@@ -1,0 +1,6 @@
+# Runtime data (may contain printer IPs, user/network identifiers)
+logs/
+Jobs/
+print-jobs.csv
+printers.json
+*.png
